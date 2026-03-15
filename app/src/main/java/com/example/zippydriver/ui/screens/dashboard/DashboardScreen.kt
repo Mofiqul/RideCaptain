@@ -10,15 +10,16 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
-import androidx.compose.material.icons.filled.GpsFixed
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Navigation
-import androidx.compose.material.icons.filled.Payment
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,11 +30,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.zippydriver.data.model.RideStatus
 import com.example.zippydriver.ui.components.DriverMap
+import com.example.zippydriver.ui.viewmodel.ChatMessageItem
 import com.example.zippydriver.ui.viewmodel.DashboardUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -47,6 +52,8 @@ fun DashboardScreen(
     onFinishRide: () -> Unit,
     onCancelRide: () -> Unit,
     onUpdateRideOtp: (String) -> Unit,
+    onSendChatMessage: (String) -> Unit,
+    onToggleChat: (Boolean) -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -63,6 +70,11 @@ fun DashboardScreen(
             val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$lat,$lng"))
             context.startActivity(webIntent)
         }
+    }
+
+    fun makeCall(phoneNumber: String) {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNumber"))
+        context.startActivity(intent)
     }
 
     Scaffold(
@@ -155,7 +167,9 @@ fun DashboardScreen(
                         onNavigateDrop = {
                             val coords = ride.destination.location.coordinates
                             openNavigation(coords[1], coords[0])
-                        }
+                        },
+                        onCallRider = { ride.rider?.mobile?.let { makeCall(it) } },
+                        onOpenChat = { onToggleChat(true) }
                     )
                 }
 
@@ -165,6 +179,139 @@ fun DashboardScreen(
                         isOnDuty = uiState.isOnDuty,
                         onToggleDuty = onToggleDuty
                     )
+                }
+            }
+
+            // Chat Dialog
+            if (uiState.isChatOpen) {
+                ChatDialog(
+                    messages = uiState.chatMessages,
+                    onSendMessage = onSendChatMessage,
+                    onClose = { onToggleChat(false) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ChatDialog(
+    messages: List<ChatMessageItem>,
+    onSendMessage: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    var textValue by remember { mutableStateOf("") }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Default.Close, "Close")
+                    }
+                    Text(
+                        "Chat with Rider",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Messages
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    reverseLayout = true
+                ) {
+                    items(messages.reversed()) { message ->
+                        val isDriver = message.sender == "driver"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalAlignment = if (isDriver) Alignment.End else Alignment.Start
+                        ) {
+                            Surface(
+                                color = if (isDriver) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(
+                                    topStart = 16.dp,
+                                    topEnd = 16.dp,
+                                    bottomStart = if (isDriver) 16.dp else 0.dp,
+                                    bottomEnd = if (isDriver) 0.dp else 16.dp
+                                )
+                            ) {
+                                Text(
+                                    text = message.content,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    color = if (isDriver) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Input Area
+                Surface(
+                    tonalElevation = 2.dp,
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .imePadding()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 12.dp, bottom = 64.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = textValue,
+                            onValueChange = { textValue = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Type a message...") },
+                            maxLines = 3,
+                            shape = RoundedCornerShape(24.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = {
+                                if (textValue.isNotBlank()) {
+                                    onSendMessage(textValue)
+                                    textValue = ""
+                                }
+                            })
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            onClick = {
+                                if (textValue.isNotBlank()) {
+                                    onSendMessage(textValue)
+                                    textValue = ""
+                                }
+                            },
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer
+                            ),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, "Send")
+                        }
+                    }
                 }
             }
         }
@@ -220,7 +367,7 @@ fun GpsAccuracyOverlay(accuracy: Int) {
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "GPS: ±${accuracy}m",
+                text = "GPS: \u00b1${accuracy}m",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
             )
         }
@@ -270,7 +417,7 @@ fun RideRequestCard(
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                     )
                     Text(
-                        "₹${request.fare ?: 0}",
+                        "\u20b9${request.fare ?: 0}",
                         style = MaterialTheme.typography.headlineLarge.copy(
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = (-1).sp
@@ -327,7 +474,9 @@ fun ActiveRideCard(
     onFinish: () -> Unit,
     onCancel: () -> Unit,
     onNavigatePickup: () -> Unit,
-    onNavigateDrop: () -> Unit
+    onNavigateDrop: () -> Unit,
+    onCallRider: () -> Unit,
+    onOpenChat: () -> Unit
 ) {
     val isPending = ride.status == RideStatus.ACCEPTED || ride.status == RideStatus.ARRIVED || ride.status == RideStatus.PENDING
     
@@ -339,8 +488,8 @@ fun ActiveRideCard(
         Column(modifier = Modifier.padding(20.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -356,25 +505,50 @@ fun ActiveRideCard(
                     )
                 }
                 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalIconButton(
-                        onClick = if (isPending) onNavigatePickup else onNavigateDrop,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (isPending) Color(0xFFE8F5E9) else Color(0xFFE3F2FD),
-                            contentColor = if (isPending) Color(0xFF2E7D32) else Color(0xFF1565C0)
-                        )
-                    ) {
-                        Icon(if (isPending) Icons.Default.LocationOn else Icons.Default.Navigation, null)
-                    }
+                FilledTonalIconButton(
+                    onClick = if (isPending) onNavigatePickup else onNavigateDrop,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (isPending) Color(0xFFE8F5E9) else Color(0xFFE3F2FD),
+                        contentColor = if (isPending) Color(0xFF2E7D32) else Color(0xFF1565C0)
+                    )
+                ) {
+                    Icon(if (isPending) Icons.Default.LocationOn else Icons.Default.Navigation, null)
                 }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp).alpha(0.5f))
             
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Payment, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("₹${ride.fare}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Payment, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("\u20b9${ride.fare}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                }
+                
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalIconButton(
+                        onClick = onOpenChat,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer
+                        )
+                    ) {
+                        Icon(Icons.Default.Chat, "Chat")
+                    }
+                    
+                    FilledTonalIconButton(
+                        onClick = onCallRider,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = Color(0xFFE8F5E9),
+                            contentColor = Color(0xFF2E7D32)
+                        )
+                    ) {
+                        Icon(Icons.Default.Call, "Call")
+                    }
+                }
             }
             
             if (isPending) {

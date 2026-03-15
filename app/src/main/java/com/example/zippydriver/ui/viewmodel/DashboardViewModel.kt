@@ -15,10 +15,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.*
 
 data class ChatMessageItem(
     val content: String,
-    val sender: String
+    val sender: String,
+    val timestamp: String
 )
 
 data class DashboardUiState(
@@ -34,7 +37,8 @@ data class DashboardUiState(
     val driver: Driver? = null,
     val error: String = "",
     val pickupLocation: Position? = null,
-    val destinationLocation: Position? = null
+    val destinationLocation: Position? = null,
+    val isChatOpen: Boolean = false
 )
 
 class DashboardViewModel(
@@ -151,7 +155,9 @@ class DashboardViewModel(
                         it.copy(
                             activeRide = null, 
                             pickupLocation = null,
-                            destinationLocation = null
+                            destinationLocation = null,
+                            chatMessages = emptyList(),
+                            isChatOpen = false
                         ) 
                     }
                 }
@@ -168,6 +174,8 @@ class DashboardViewModel(
                             pendingRequest = null,
                             pickupLocation = null,
                             destinationLocation = null,
+                            chatMessages = emptyList(),
+                            isChatOpen = false,
                             error = "Ride canceled: ${data.cancelReason ?: "No reason"}"
                         )
                     }
@@ -181,7 +189,7 @@ class DashboardViewModel(
             socketManager.liveChat.collect { message ->
                 val sender = if (message.sender == ChatSender.DRIVER) "driver" else "rider"
                 _uiState.update { 
-                    it.copy(chatMessages = it.chatMessages + ChatMessageItem(message.content, sender)) 
+                    it.copy(chatMessages = it.chatMessages + ChatMessageItem(message.content, sender, message.createdAt)) 
                 }
             }
         }
@@ -195,6 +203,7 @@ class DashboardViewModel(
                                 it.copy(
                                     activeRide = null, 
                                     chatMessages = emptyList(),
+                                    isChatOpen = false,
                                     pickupLocation = null,
                                     destinationLocation = null
                                 ) 
@@ -359,7 +368,9 @@ class DashboardViewModel(
                     activeRide = null, 
                     rideOtp = "",
                     pickupLocation = null,
-                    destinationLocation = null
+                    destinationLocation = null,
+                    chatMessages = emptyList(),
+                    isChatOpen = false
                 ) 
             }
             FloatingOverlayService.updateStatus("Zippy Captain - On Duty")
@@ -368,6 +379,23 @@ class DashboardViewModel(
 
     fun updateRideOtp(otp: String) {
         _uiState.update { it.copy(rideOtp = otp) }
+    }
+
+    fun sendChatMessage(content: String) {
+        val rideId = _uiState.value.activeRide?.id ?: return
+        if (content.isBlank()) return
+        
+        // Optimistically update UI
+        val timestamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).format(Date())
+        _uiState.update { 
+            it.copy(chatMessages = it.chatMessages + ChatMessageItem(content, "driver", timestamp)) 
+        }
+
+        socketManager.sendChatMessage(rideId, content)
+    }
+
+    fun toggleChat(open: Boolean) {
+        _uiState.update { it.copy(isChatOpen = open) }
     }
 
     fun clearError() {

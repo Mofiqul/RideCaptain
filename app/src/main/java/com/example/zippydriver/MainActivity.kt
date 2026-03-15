@@ -18,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.zippydriver.di.ServiceLocator
 import com.example.zippydriver.service.FloatingOverlayService
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         ServiceLocator.initialize(this)
         requestPermissions()
 
@@ -331,6 +333,8 @@ fun DashboardScreenWrapper(
         onFinishRide = dashboardViewModel::finishRide,
         onCancelRide = dashboardViewModel::cancelActiveRide,
         onUpdateRideOtp = dashboardViewModel::updateRideOtp,
+        onSendChatMessage = dashboardViewModel::sendChatMessage,
+        onToggleChat = dashboardViewModel::toggleChat,
         onLogout = {
             onStopLocationService()
             onStopOverlay()
