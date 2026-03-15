@@ -22,16 +22,16 @@ class DriverSocketManager {
         private const val TAG = "SocketManager"
         private const val RECONNECT_INITIAL_DELAY_MS = 2000L
         private const val RECONNECT_MAX_DELAY_MS = 30000L
-        private const val MAX_RECONNECT_ATTEMPTS = 15 // Increased
+        private const val MAX_RECONNECT_ATTEMPTS = 20
     }
 
     private val json = Json { ignoreUnknownKeys = true }
 
     private var webSocket: WebSocket? = null
     private val client = OkHttpClient.Builder()
-        .readTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS) // Set to 0 for WebSocket
         .pingInterval(30, TimeUnit.SECONDS)
-        .connectTimeout(15, TimeUnit.SECONDS) // Added explicit connect timeout
+        .connectTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private var authToken: String? = null
@@ -73,7 +73,6 @@ class DriverSocketManager {
         
         Log.d(TAG, ">>> CONNECT: fresh connect with token: ${token.take(10)}...")
         authToken = token
-        // We don't clear sessionToken here to allow session resumption if doConnect uses it
         reconnectAttempts = 0
         isReconnecting = false
         isConnecting = false
@@ -92,10 +91,9 @@ class DriverSocketManager {
         
         Log.d(TAG, ">>> doConnect: token=${token.take(8)}... sessionToken=${sessionToken?.take(8)}")
         
-        webSocket?.close(1000, "Reconnecting")
+        webSocket?.close(1000, "Opening new connection")
         webSocket = null
 
-        // Ensure token is used as Bearer in query or header if server requires
         val urlBuilder = BASE_URL.toHttpUrl().newBuilder()
             .addQueryParameter("token", token)
         
@@ -107,14 +105,14 @@ class DriverSocketManager {
 
         val request = Request.Builder()
             .url(url)
-            .addHeader("Authorization", "Bearer $token") // Added Bearer header for compatibility
+            .addHeader("Authorization", "Bearer $token")
             .build()
             
         webSocket = client.newWebSocket(request, createListener())
     }
 
     private fun scheduleReconnect() {
-        if (isReconnecting || isConnecting) return
+        if (isReconnecting) return
         if (authToken == null) return
 
         if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
@@ -131,6 +129,7 @@ class DriverSocketManager {
         
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             isReconnecting = false
+            isConnecting = false // Reset connecting flag before retry
             doConnect()
         }, delay)
     }
@@ -146,6 +145,12 @@ class DriverSocketManager {
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             Log.d(TAG, ">>> RAW: $text")
+            // Ensure isConnected is true if we are receiving messages
+            if (!_isConnected.value) {
+                _isConnected.value = true
+                isConnecting = false
+                isReconnecting = false
+            }
             try {
                 handleTextMessage(text)
             } catch (e: Exception) {
@@ -156,7 +161,6 @@ class DriverSocketManager {
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             Log.d(TAG, ">>> WEBSOCKET CLOSING: $code / $reason")
             _isConnected.value = false
-            isConnecting = false
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -173,12 +177,10 @@ class DriverSocketManager {
             _isConnected.value = false
             isConnecting = false
             
-            // If we get a 401 or 403, our token is likely invalid
             if (response?.code == 401 || response?.code == 403) {
                 Log.e(TAG, "Authentication failed (401/403)")
                 _error.tryEmit("Authentication failed. Please login again.")
                 sessionToken = null
-                // Stop trying to reconnect with a bad token
                 return
             }
             
@@ -229,13 +231,6 @@ class DriverSocketManager {
                     val data = json.decodeFromString<SocketEvent<ErrorBody>>(text)
                     val message = data.body.message
                     _error.tryEmit(message)
-                    
-                    if (message.contains("Not authenticated", ignoreCase = true) || 
-                        message.contains("Token expired", ignoreCase = true)) {
-                        Log.w(TAG, "Auth error from server message: $message")
-                        sessionToken = null
-                        // We might need to trigger a token refresh here in a real app
-                    }
                 } catch (e: Exception) { }
             }
             text.contains("\"event\":\"session-created\"") || text.contains("\"event\":\"session-resumed\"") -> {
@@ -267,11 +262,17 @@ class DriverSocketManager {
         }
         val message = """{"event":"$event","body":$bodyJson}"""
         Log.d(TAG, ">>> SENDING: $message")
-        val success = webSocket?.send(message) ?: false
+        val currentSocket = webSocket
+        if (currentSocket == null) {
+            Log.e(TAG, "Socket is null, cannot send message: $event")
+            scheduleReconnect()
+            return
+        }
+        val success = currentSocket.send(message)
         if (!success) {
             Log.e(TAG, "Failed to send message: $event")
-            // If sending fails and we're not connected, we should trigger a reconnect
-            if (!_isConnected.value) scheduleReconnect()
+            _isConnected.value = false
+            scheduleReconnect()
         }
     }
 
