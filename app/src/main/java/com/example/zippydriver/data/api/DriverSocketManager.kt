@@ -21,16 +21,16 @@ class DriverSocketManager {
         private const val BASE_URL = "https://api.zippyapi.net/ws"
         private const val TAG = "SocketManager"
         private const val RECONNECT_INITIAL_DELAY_MS = 2000L
-        private const val RECONNECT_MAX_DELAY_MS = 30000L
-        private const val MAX_RECONNECT_ATTEMPTS = 20
+        private const val RECONNECT_MAX_DELAY_MS = 20000L
+        private const val MAX_RECONNECT_ATTEMPTS = 50
     }
 
     private val json = Json { ignoreUnknownKeys = true }
 
     private var webSocket: WebSocket? = null
     private val client = OkHttpClient.Builder()
-        .readTimeout(0, TimeUnit.MILLISECONDS) // Set to 0 for WebSocket
-        .pingInterval(30, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS) 
+        .pingInterval(20, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
         .build()
 
@@ -38,8 +38,8 @@ class DriverSocketManager {
     private var sessionToken: String? = null
     
     private var isConnecting = false
-    private var isReconnecting = false
     private var reconnectAttempts = 0
+    private var isManualDisconnect = false
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -65,17 +65,22 @@ class DriverSocketManager {
     private val _sessionCreated = MutableSharedFlow<SessionData>(replay = 0, extraBufferCapacity = 64)
     val sessionCreated: SharedFlow<SessionData> = _sessionCreated.asSharedFlow()
 
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val reconnectRunnable = Runnable { 
+        Log.d(TAG, "Executing scheduled reconnect...")
+        doConnect() 
+    }
+
     fun connect(token: String) {
         if (_isConnected.value && authToken == token) {
             Log.d(TAG, "Already connected with same token, skipping")
             return
         }
         
-        Log.d(TAG, ">>> CONNECT: fresh connect with token: ${token.take(10)}...")
+        Log.d(TAG, ">>> CONNECT: token: ${token.take(10)}...")
         authToken = token
         reconnectAttempts = 0
-        isReconnecting = false
-        isConnecting = false
+        isManualDisconnect = false
         
         doConnect()
     }
@@ -83,16 +88,22 @@ class DriverSocketManager {
     private fun doConnect() {
         val token = authToken ?: return
         
-        if (isConnecting) {
-            Log.d(TAG, "Already in connecting state, waiting...")
+        // If already connected or connecting, don't start another one
+        if (_isConnected.value) {
+            Log.d(TAG, "doConnect: Already connected, skipping")
             return
         }
+
+        if (isConnecting) {
+            Log.d(TAG, "doConnect: Connection attempt already in progress, skipping")
+            return
+        }
+
         isConnecting = true
-        
         Log.d(TAG, ">>> doConnect: token=${token.take(8)}... sessionToken=${sessionToken?.take(8)}")
-        
-        webSocket?.close(1000, "Opening new connection")
-        webSocket = null
+
+        // We DON'T cancel here anymore to avoid triggering onFailure loops
+        // The previous socket should have been cleaned up by onClosed/onFailure
 
         val urlBuilder = BASE_URL.toHttpUrl().newBuilder()
             .addQueryParameter("token", token)
@@ -112,26 +123,16 @@ class DriverSocketManager {
     }
 
     private fun scheduleReconnect() {
-        if (isReconnecting) return
+        if (isManualDisconnect) return
         if (authToken == null) return
 
-        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            Log.w(TAG, "Max reconnect attempts reached")
-            _error.tryEmit("Connection lost. Please check your internet.")
-            return
-        }
+        handler.removeCallbacks(reconnectRunnable)
         
-        isReconnecting = true
         reconnectAttempts++
-        
         val delay = minOf(RECONNECT_INITIAL_DELAY_MS * (1 shl (reconnectAttempts - 1)), RECONNECT_MAX_DELAY_MS)
         Log.d(TAG, "Scheduling reconnect in ${delay}ms (attempt $reconnectAttempts)")
         
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            isReconnecting = false
-            isConnecting = false // Reset connecting flag before retry
-            doConnect()
-        }, delay)
+        handler.postDelayed(reconnectRunnable, delay)
     }
 
     private fun createListener(): WebSocketListener = object : WebSocketListener() {
@@ -140,16 +141,15 @@ class DriverSocketManager {
             _isConnected.value = true
             isConnecting = false
             reconnectAttempts = 0
-            isReconnecting = false
+            handler.removeCallbacks(reconnectRunnable)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             Log.d(TAG, ">>> RAW: $text")
-            // Ensure isConnected is true if we are receiving messages
             if (!_isConnected.value) {
                 _isConnected.value = true
                 isConnecting = false
-                isReconnecting = false
+                handler.removeCallbacks(reconnectRunnable)
             }
             try {
                 handleTextMessage(text)
@@ -167,7 +167,7 @@ class DriverSocketManager {
             Log.d(TAG, ">>> WEBSOCKET CLOSED: $code / $reason")
             _isConnected.value = false
             isConnecting = false
-            if (code != 1000) {
+            if (code != 1000 && !isManualDisconnect) {
                 scheduleReconnect()
             }
         }
@@ -177,6 +177,11 @@ class DriverSocketManager {
             _isConnected.value = false
             isConnecting = false
             
+            if (isManualDisconnect) {
+                Log.d(TAG, "Ignoring failure due to manual disconnect")
+                return
+            }
+
             if (response?.code == 401 || response?.code == 403) {
                 Log.e(TAG, "Authentication failed (401/403)")
                 _error.tryEmit("Authentication failed. Please login again.")
@@ -184,6 +189,9 @@ class DriverSocketManager {
                 return
             }
             
+            // If it was canceled intentionally (not by us calling cancel() but by some other logic)
+            // we still want to reconnect.
+            // The loop was likely caused by doConnect calling cancel() while a reconnect was scheduled.
             scheduleReconnect()
         }
     }
@@ -200,7 +208,11 @@ class DriverSocketManager {
                 try {
                     val data = json.decodeFromString<SocketEvent<Ride>>(text)
                     _rideDetails.value = data.body
-                    _rideRequest.value = null
+                    // Only clear pending request if ride is NOT in REQUESTED (broadcast) status
+                    // This preserves the pending request for broadcast rides until they're accepted
+                    if (data.body.status != RideStatus.REQUESTED) {
+                        _rideRequest.value = null
+                    }
                 } catch (e: Exception) { Log.e(TAG, "Error parsing ride-details", e) }
             }
             text.contains("\"event\":\"ride-canceled\"") -> {
@@ -265,7 +277,7 @@ class DriverSocketManager {
         val currentSocket = webSocket
         if (currentSocket == null) {
             Log.e(TAG, "Socket is null, cannot send message: $event")
-            scheduleReconnect()
+            if (!_isConnected.value) scheduleReconnect()
             return
         }
         val success = currentSocket.send(message)
@@ -308,13 +320,14 @@ class DriverSocketManager {
 
     fun disconnect() {
         Log.d(TAG, ">>> DISCONNECTING")
+        isManualDisconnect = true
         authToken = null
         sessionToken = null
+        handler.removeCallbacks(reconnectRunnable)
         webSocket?.close(1000, "User disconnected")
         webSocket = null
         _isConnected.value = false
         isConnecting = false
-        isReconnecting = false
     }
 }
 

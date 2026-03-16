@@ -8,8 +8,10 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,6 +30,9 @@ import com.example.zippydriver.ui.screens.auth.NameScreen
 import com.example.zippydriver.ui.screens.auth.OtpScreen
 import com.example.zippydriver.ui.screens.auth.PhoneScreen
 import com.example.zippydriver.ui.screens.dashboard.DashboardScreen
+import com.example.zippydriver.ui.screens.dashboard.ProfileScreen
+import com.example.zippydriver.ui.screens.dashboard.RideHistoryScreen
+import com.example.zippydriver.ui.screens.dashboard.EarningsScreen
 import com.example.zippydriver.ui.theme.ZippyDriverTheme
 import com.example.zippydriver.ui.viewmodel.AuthStep
 import com.example.zippydriver.ui.viewmodel.AuthViewModel
@@ -66,6 +72,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ServiceLocator.initialize(this)
         requestPermissions()
@@ -264,6 +271,10 @@ fun MainScreen(
     }
 }
 
+enum class DashboardScreens {
+    MAP, PROFILE, RIDE_HISTORY, EARNINGS
+}
+
 @Composable
 fun DashboardScreenWrapper(
     token: String?,
@@ -276,6 +287,9 @@ fun DashboardScreenWrapper(
 ) {
     val dashboardViewModel = remember(token) { DashboardViewModel(ServiceLocator.driverRepository, ServiceLocator.socketManager) }
     val uiState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    
+    var currentScreen by remember { mutableStateOf(DashboardScreens.MAP) }
 
     LaunchedEffect(uiState.isOnDuty) {
         DutyManager.setOnDuty(uiState.isOnDuty)
@@ -313,34 +327,71 @@ fun DashboardScreenWrapper(
         locationError?.let { dashboardViewModel.setLocationError(it) }
     }
 
-    DashboardScreen(
-        uiState = uiState,
-        onToggleDuty = {
-            if (!uiState.isOnDuty) {
-                onStartLocationService()
-                onStartOverlay()
-                DutyManager.setOnDuty(true)
-            } else {
-                onStopLocationService()
-                onStopOverlay()
-                DutyManager.setOnDuty(false)
-            }
-            dashboardViewModel.toggleDuty()
-        },
-        onAcceptRide = dashboardViewModel::acceptRide,
-        onDenyRide = dashboardViewModel::denyRide,
-        onStartRide = dashboardViewModel::startRide,
-        onFinishRide = dashboardViewModel::finishRide,
-        onCancelRide = dashboardViewModel::cancelActiveRide,
-        onUpdateRideOtp = dashboardViewModel::updateRideOtp,
-        onSendChatMessage = dashboardViewModel::sendChatMessage,
-        onToggleChat = dashboardViewModel::toggleChat,
-        onLogout = {
-            onStopLocationService()
-            onStopOverlay()
-            DutyManager.setOnDuty(false)
-            dashboardViewModel.disconnect()
-            onLogout()
+    BackHandler(enabled = currentScreen != DashboardScreens.MAP) {
+        currentScreen = DashboardScreens.MAP
+    }
+
+    when (currentScreen) {
+        DashboardScreens.MAP -> {
+            DashboardScreen(
+                uiState = uiState,
+                onToggleDuty = {
+                    if (!uiState.isOnDuty) {
+                        onStartLocationService()
+                        onStartOverlay()
+                        DutyManager.setOnDuty(true)
+                    } else {
+                        onStopLocationService()
+                        onStopOverlay()
+                        DutyManager.setOnDuty(false)
+                    }
+                    dashboardViewModel.toggleDuty()
+                },
+                onAcceptRide = dashboardViewModel::acceptRide,
+                onDenyRide = dashboardViewModel::denyRide,
+                onStartRide = dashboardViewModel::startRide,
+                onFinishRide = dashboardViewModel::finishRide,
+                onCancelRide = dashboardViewModel::cancelActiveRide,
+                onUpdateRideOtp = dashboardViewModel::updateRideOtp,
+                onSendChatMessage = dashboardViewModel::sendChatMessage,
+                onToggleChat = dashboardViewModel::toggleChat,
+                onLogout = {
+                    onStopLocationService()
+                    onStopOverlay()
+                    DutyManager.setOnDuty(false)
+                    dashboardViewModel.disconnect()
+                    onLogout()
+                },
+                onNavigateToProfile = { currentScreen = DashboardScreens.PROFILE },
+                onNavigateToHistory = { 
+                    dashboardViewModel.fetchRideHistory()
+                    currentScreen = DashboardScreens.RIDE_HISTORY 
+                },
+                onNavigateToEarnings = { 
+                    dashboardViewModel.fetchIncomeSummary()
+                    currentScreen = DashboardScreens.EARNINGS 
+                }
+            )
         }
-    )
+        DashboardScreens.PROFILE -> {
+            ProfileScreen(
+                driver = uiState.driver,
+                onBack = { currentScreen = DashboardScreens.MAP }
+            )
+        }
+        DashboardScreens.RIDE_HISTORY -> {
+            RideHistoryScreen(
+                rides = uiState.rideHistory,
+                isLoading = uiState.isLoadingHistory,
+                onBack = { currentScreen = DashboardScreens.MAP }
+            )
+        }
+        DashboardScreens.EARNINGS -> {
+            EarningsScreen(
+                summary = uiState.incomeSummary,
+                isLoading = uiState.isLoadingEarnings,
+                onBack = { currentScreen = DashboardScreens.MAP }
+            )
+        }
+    }
 }

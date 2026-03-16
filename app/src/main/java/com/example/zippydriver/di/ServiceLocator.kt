@@ -62,6 +62,7 @@ object ServiceLocator {
             ignoreUnknownKeys = true
             isLenient = true
             encodeDefaults = true
+            coerceInputValues = true
         }
         
         val loggingInterceptor = HttpLoggingInterceptor().apply {

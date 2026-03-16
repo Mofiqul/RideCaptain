@@ -40,6 +40,7 @@ import com.example.zippydriver.data.model.RideStatus
 import com.example.zippydriver.ui.components.DriverMap
 import com.example.zippydriver.ui.viewmodel.ChatMessageItem
 import com.example.zippydriver.ui.viewmodel.DashboardUiState
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,9 +56,14 @@ fun DashboardScreen(
     onSendChatMessage: (String) -> Unit,
     onToggleChat: (Boolean) -> Unit,
     onLogout: () -> Unit,
+    onNavigateToProfile: () -> Unit,
+    onNavigateToHistory: () -> Unit,
+    onNavigateToEarnings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
 
     fun openNavigation(lat: Double, lng: Double) {
         val uri = Uri.parse("google.navigation:q=$lat,$lng")
@@ -77,118 +83,249 @@ fun DashboardScreen(
         context.startActivity(intent)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Zippy Captain",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = uiState.driver?.name ?: "Loading...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    ConnectionStatusChip(isConnected = uiState.isConnected)
-                    IconButton(onClick = onLogout) {
-                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Logout")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
-                )
-            )
-        },
-        modifier = modifier
-    ) { paddingValues ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-        ) {
-            DriverMap(
-                position = uiState.position,
-                isTracking = uiState.isTracking,
-                pickupLocation = uiState.pickupLocation,
-                destinationLocation = uiState.destinationLocation,
-                rideStatus = uiState.activeRide?.status ?: if (uiState.pendingRequest != null) RideStatus.REQUESTED else null,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // GPS Accuracy Overlay
-            if (uiState.isTracking && uiState.position != null) {
-                GpsAccuracyOverlay(accuracy = uiState.position.accuracy?.toInt() ?: 0)
-            }
-
-            // Bottom controls overlay
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(
+                modifier = Modifier.fillMaxWidth(0.75f),
+                drawerContainerColor = Color.White,
+                drawerShape = RoundedCornerShape(topEnd = 0.dp, bottomEnd = 0.dp),
+                drawerTonalElevation = 0.dp
             ) {
-                // Error banner
-                AnimatedVisibility(visible = uiState.error.isNotEmpty()) {
-                    ErrorBanner(message = uiState.error)
-                }
-
-                // New Ride Request Card
-                uiState.pendingRequest?.let { request ->
-                    RideRequestCard(
-                        request = request,
-                        onAccept = onAcceptRide,
-                        onDeny = onDenyRide,
-                        onNavigate = {
-                            val coords = request.origin.location.coordinates
-                            openNavigation(coords[1], coords[0])
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                ) {
+                    // Drawer Header
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 24.dp)
+                    ) {
+                        Box(modifier = Modifier.size(80.dp)) {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                shape = CircleShape,
+                                color = Color(0xFFF5F5F5)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Person,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(40.dp),
+                                        tint = Color.LightGray
+                                    )
+                                }
+                            }
                         }
-                    )
-                }
+                        
+                        Spacer(modifier = Modifier.height(16.dp))
+                        
+                        Text(
+                            text = uiState.driver?.name ?: "Zippy Captain",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 24.sp
+                            ),
+                            color = Color(0xFF333333)
+                        )
+                        Text(
+                            text = uiState.driver?.mobile ?: "Driver Partner",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.Gray
+                        )
+                    }
 
-                // Active Ride Card
-                uiState.activeRide?.let { ride ->
-                    ActiveRideCard(
-                        ride = ride,
-                        otpValue = uiState.rideOtp,
-                        onUpdateOtp = onUpdateRideOtp,
-                        onStart = onStartRide,
-                        onFinish = onFinishRide,
-                        onCancel = onCancelRide,
-                        onNavigatePickup = {
-                            val coords = ride.origin.location.coordinates
-                            openNavigation(coords[1], coords[0])
-                        },
-                        onNavigateDrop = {
-                            val coords = ride.destination.location.coordinates
-                            openNavigation(coords[1], coords[0])
-                        },
-                        onCallRider = { ride.rider?.mobile?.let { makeCall(it) } },
-                        onOpenChat = { onToggleChat(true) }
-                    )
-                }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 24.dp), thickness = 0.5.dp, color = Color.LightGray.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                // Duty toggle at the bottom
-                if (uiState.activeRide == null && uiState.pendingRequest == null) {
-                    DutyStatusCard(
-                        isOnDuty = uiState.isOnDuty,
-                        onToggleDuty = onToggleDuty
+                    // Navigation Items
+                    val menuItems = listOf(
+                        Triple("Profile", Icons.Default.PersonOutline, onNavigateToProfile),
+                        Triple("Ride History", Icons.Default.FormatListBulleted, onNavigateToHistory),
+                        Triple("Earnings", Icons.Default.Payments, onNavigateToEarnings),
+                        Triple("Sign Out", Icons.AutoMirrored.Filled.ExitToApp, onLogout)
                     )
+
+                    menuItems.forEach { (label, icon, action) ->
+                        NavigationDrawerItem(
+                            label = { Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                action()
+                            },
+                            icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = Color(0xFFF3E5F5),
+                                selectedIconColor = Color(0xFF9C27B0),
+                                selectedTextColor = Color(0xFF9C27B0),
+                                unselectedContainerColor = Color.Transparent,
+                                unselectedIconColor = Color.Gray,
+                                unselectedTextColor = Color(0xFF333333)
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 24.dp), thickness = 0.5.dp, color = Color.LightGray.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Footer Items
+                    NavigationDrawerItem(
+                        label = { Text("Tell a Friend", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)) },
+                        selected = false,
+                        onClick = { scope.launch { drawerState.close() } },
+                        icon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = NavigationDrawerItemDefaults.colors(unselectedIconColor = Color.Gray, unselectedTextColor = Color(0xFF333333))
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Help and Feedback", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)) },
+                        selected = false,
+                        onClick = { scope.launch { drawerState.close() } },
+                        icon = { Icon(Icons.Default.HelpOutline, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = NavigationDrawerItemDefaults.colors(unselectedIconColor = Color.Gray, unselectedTextColor = Color(0xFF333333))
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
                 }
             }
-
-            // Chat Dialog
-            if (uiState.isChatOpen) {
-                ChatDialog(
-                    messages = uiState.chatMessages,
-                    onSendMessage = onSendChatMessage,
-                    onClose = { onToggleChat(false) }
+        }
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "Zippy Captain",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = Color.White)
+                            )
+                            Text(
+                                text = uiState.driver?.name ?: "Loading...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.7f)
+                            )
+                        }
+                    },
+                    actions = {
+                        ConnectionStatusChip(isConnected = uiState.isConnected)
+                        
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Surface(
+                                modifier = Modifier.size(32.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                tonalElevation = 2.dp
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = uiState.driver?.name?.take(1)?.uppercase() ?: "Z",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.primary
+                    )
                 )
+            },
+            modifier = modifier
+        ) { paddingValues ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+            ) {
+                DriverMap(
+                    position = uiState.position,
+                    isTracking = uiState.isTracking,
+                    pickupLocation = uiState.pickupLocation,
+                    destinationLocation = uiState.destinationLocation,
+                    rideStatus = uiState.activeRide?.status ?: if (uiState.pendingRequest != null) RideStatus.REQUESTED else null,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // GPS Accuracy Overlay
+                if (uiState.isTracking && uiState.position != null) {
+                    GpsAccuracyOverlay(accuracy = uiState.position.accuracy?.toInt() ?: 0)
+                }
+
+                // Bottom controls overlay
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Error banner
+                    AnimatedVisibility(visible = uiState.error.isNotEmpty()) {
+                        ErrorBanner(message = uiState.error)
+                    }
+
+                    // New Ride Request Card
+                    uiState.pendingRequest?.let { request ->
+                        RideRequestCard(
+                            request = request,
+                            onAccept = onAcceptRide,
+                            onDeny = onDenyRide,
+                            onNavigate = {
+                                val coords = request.origin.location.coordinates
+                                openNavigation(coords[1], coords[0])
+                            }
+                        )
+                    }
+
+                    // Active Ride Card
+                    uiState.activeRide?.let { ride ->
+                        ActiveRideCard(
+                            ride = ride,
+                            otpValue = uiState.rideOtp,
+                            onUpdateOtp = onUpdateRideOtp,
+                            onStart = onStartRide,
+                            onFinish = onFinishRide,
+                            onCancel = onCancelRide,
+                            onNavigatePickup = {
+                                val coords = ride.origin.location.coordinates
+                                openNavigation(coords[1], coords[0])
+                            },
+                            onNavigateDrop = {
+                                val coords = ride.destination.location.coordinates
+                                openNavigation(coords[1], coords[0])
+                            },
+                            onCallRider = { ride.rider?.mobile?.let { makeCall(it) } },
+                            onOpenChat = { onToggleChat(true) }
+                        )
+                    }
+
+                    // Duty toggle at the bottom
+                    if (uiState.activeRide == null && uiState.pendingRequest == null) {
+                        DutyStatusCard(
+                            isOnDuty = uiState.isOnDuty,
+                            onToggleDuty = onToggleDuty
+                        )
+                    }
+                }
+
+                // Chat Dialog
+                if (uiState.isChatOpen) {
+                    ChatDialog(
+                        messages = uiState.chatMessages,
+                        onSendMessage = onSendChatMessage,
+                        onClose = { onToggleChat(false) }
+                    )
+                }
             }
         }
     }
@@ -367,7 +504,7 @@ fun GpsAccuracyOverlay(accuracy: Int) {
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "GPS: \u00b1${accuracy}m",
+                text = "GPS: ±${accuracy}m",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
             )
         }
@@ -417,7 +554,7 @@ fun RideRequestCard(
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                     )
                     Text(
-                        "\u20b9${request.fare ?: 0}",
+                        "₹${request.fare ?: 0}",
                         style = MaterialTheme.typography.headlineLarge.copy(
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = (-1).sp
@@ -526,7 +663,7 @@ fun ActiveRideCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Payment, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("\u20b9${ride.fare}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Text("₹${ride.fare}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
                 }
                 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

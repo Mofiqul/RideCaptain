@@ -52,12 +52,17 @@ interface ApiService {
         @Header("Authorization") token: String,
         @Query("status") status: String? = null,
         @Query("order") order: String? = null
-    ): Response<List<Ride>>
+    ): Response<RideResponse>
 
     @GET("rides/recovery")
     suspend fun getRideRecovery(
         @Header("Authorization") token: String
     ): Response<List<Ride>>
+
+    @GET("incomes/summary")
+    suspend fun getIncomeSummary(
+        @Header("Authorization") token: String
+    ): Response<IncomeSummary>
 }
 
 @Serializable

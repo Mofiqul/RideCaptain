@@ -44,6 +44,7 @@ class FloatingOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private val socketManager: DriverSocketManager by lazy { ServiceLocator.socketManager }
     private val authRepository by lazy { ServiceLocator.authRepository }
+    private val driverRepository by lazy { ServiceLocator.driverRepository }
 
     override fun onCreate() {
         super.onCreate()
@@ -94,6 +95,11 @@ class FloatingOverlayService : Service() {
                 request?.let {
                     Log.d(TAG, "Background Ride Request received: ${it.rideId}")
                     overlayView?.updateStatus("New Ride Request: ₹${it.fare}")
+                    
+                    // Save pending request to DataStore for recovery after app restart
+                    serviceScope.launch {
+                        driverRepository.savePendingRequest(it)
+                    }
                     
                     // Show notification for lockscreen/background visibility
                     LocationService.showRideRequestNotification(

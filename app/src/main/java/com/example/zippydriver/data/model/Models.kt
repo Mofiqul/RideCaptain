@@ -1,9 +1,11 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package com.example.zippydriver.data.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonNames
 
 @Serializable
 data class Position(
@@ -18,8 +20,8 @@ data class Position(
 
 @Serializable
 data class Place(
-    @SerialName("place_id") val placeId: String,
-    @SerialName("place_name") val placeName: String,
+    @SerialName("id") @JsonNames("place_id", "_id") val placeId: String,
+    @SerialName("place_name") @JsonNames("name") val placeName: String,
     val location: PlaceLocation
 )
 
@@ -52,17 +54,17 @@ data class DriverDocuments(
 
 @Serializable
 data class RatingData(
-    val id: String,
-    @SerialName("total_rating") val totalRating: Int,
-    @SerialName("rating_count") val ratingCount: Int,
-    @SerialName("driver_id") val driverId: String,
-    @SerialName("created_at") val createdAt: String,
-    @SerialName("updated_at") val updatedAt: String
+    @SerialName("id") @JsonNames("_id") val id: String,
+    @SerialName("total_rating") val totalRating: Int = 0,
+    @SerialName("rating_count") val ratingCount: Int = 0,
+    @SerialName("driver_id") val driverId: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
 )
 
 @Serializable
 data class Driver(
-    val id: String? = null,
+    @SerialName("id") @JsonNames("_id") val id: String? = null,
     val name: String,
     val mobile: String,
     @SerialName("vehicle_details") val vehicleDetails: VehicleDetails? = null,
@@ -85,7 +87,7 @@ data class Driver(
 
 @Serializable
 data class Rider(
-    val id: String? = null,
+    @SerialName("id") @JsonNames("_id") val id: String? = null,
     val name: String,
     val mobile: String,
     val blocked: Boolean = false,
@@ -102,9 +104,11 @@ enum class RideStatus {
     @SerialName("pending") PENDING,
     @SerialName("accepted") ACCEPTED,
     @SerialName("arrived") ARRIVED,
-    @SerialName("onprogress") ONPROGRESS,
+    @SerialName("onprogress") @JsonNames("on-progress", "ongoing") ONPROGRESS,
     @SerialName("finished") FINISHED,
-    @SerialName("canceled") CANCELED
+    @SerialName("canceled") @JsonNames("cancelled") CANCELED,
+    @SerialName("cancelled") @JsonNames("canceled") CANCELLED,
+    @SerialName("unknown") UNKNOWN
 }
 
 @Serializable
@@ -115,7 +119,7 @@ enum class ChatSender {
 
 @Serializable
 data class ChatMessage(
-    val id: String? = null,
+    @SerialName("id") @JsonNames("_id") val id: String? = null,
     @SerialName("ride_id") val rideId: String,
     val content: String,
     val sender: ChatSender,
@@ -124,7 +128,7 @@ data class ChatMessage(
 
 @Serializable
 data class Ride(
-    val id: String? = null,
+    @SerialName("id") @JsonNames("_id") val id: String? = null,
     @SerialName("rider_id") val riderId: String,
     @SerialName("driver_id") val driverId: String,
     val origin: Place,
@@ -132,7 +136,7 @@ data class Ride(
     val route: JsonElement? = null,
     val token: String,
     val fare: Int? = null,
-    val status: RideStatus,
+    val status: RideStatus? = null,
     @SerialName("created_at") val createdAt: String,
     @SerialName("started_at") val startedAt: String? = null,
     @SerialName("canceled_at") val canceledAt: String? = null,
@@ -146,7 +150,7 @@ data class Ride(
 
 @Serializable
 data class RideRequest(
-    val id: String,
+    @SerialName("id") @JsonNames("_id") val id: String,
     @SerialName("ride_id") val rideId: String,
     val timestamp: String,
     val fare: Double? = null,

@@ -38,7 +38,11 @@ data class DashboardUiState(
     val error: String = "",
     val pickupLocation: Position? = null,
     val destinationLocation: Position? = null,
-    val isChatOpen: Boolean = false
+    val isChatOpen: Boolean = false,
+    val rideHistory: List<Ride> = emptyList(),
+    val isLoadingHistory: Boolean = false,
+    val incomeSummary: IncomeSummary? = null,
+    val isLoadingEarnings: Boolean = false
 )
 
 class DashboardViewModel(
@@ -70,6 +74,8 @@ class DashboardViewModel(
     init {
         loadDriverProfile()
         observeSocket()
+        recoverActiveRide()
+        restorePendingRequest()
         
         // Automatically manage location updates based on duty status
         viewModelScope.launch {
@@ -95,6 +101,16 @@ class DashboardViewModel(
             socketManager.isConnected.collect { connected ->
                 Log.d(TAG, ">>> COLLECT: isConnected = $connected")
                 _uiState.update { it.copy(isConnected = connected) }
+                
+                // When socket connects, explicitly check for pending request
+                // This handles the case where socket wasn't connected when observeSocket() first collected
+                if (connected) {
+                    val request = socketManager.rideRequest.value
+                    if (request != null && _uiState.value.pendingRequest == null) {
+                        Log.d(TAG, "Socket connected, found pending request that was missed")
+                        _uiState.update { it.copy(pendingRequest = request) }
+                    }
+                }
             }
         }
 
@@ -108,6 +124,9 @@ class DashboardViewModel(
                 _uiState.update { it.copy(pendingRequest = request) }
                 
                 if (request != null) {
+                    // Save to DataStore for persistence
+                    driverRepository.savePendingRequest(request)
+                    
                     LocationService.showRideRequestNotification(
                         ServiceLocator.context,
                         request.origin.placeName,
@@ -120,6 +139,7 @@ class DashboardViewModel(
                         if (_uiState.value.pendingRequest?.id == request.id) {
                             Log.d(TAG, "Ride request timeout reached")
                             _uiState.update { it.copy(pendingRequest = null) }
+                            driverRepository.clearPendingRequest()
                             LocationService.cancelRideRequestNotification(ServiceLocator.context)
                             FloatingOverlayService.updateStatus("Ride request timed out")
                             delay(3000)
@@ -133,34 +153,7 @@ class DashboardViewModel(
         viewModelScope.launch {
             socketManager.rideDetails.collect { ride ->
                 Log.d(TAG, ">>> COLLECT: rideDetails = $ride")
-                
-                if (ride != null) {
-                    val pickupCoords = ride.origin.location.coordinates
-                    val destCoords = ride.destination.location.coordinates
-                    
-                    val pickup = Position(latitude = pickupCoords[1], longitude = pickupCoords[0])
-                    val destination = Position(latitude = destCoords[1], longitude = destCoords[0])
-                    
-                    _uiState.update { 
-                        it.copy(
-                            activeRide = ride, 
-                            pendingRequest = null,
-                            pickupLocation = pickup,
-                            destinationLocation = destination
-                        ) 
-                    }
-                    FloatingOverlayService.updateStatus("Active Ride: To ${ride.destination.placeName}")
-                } else {
-                    _uiState.update { 
-                        it.copy(
-                            activeRide = null, 
-                            pickupLocation = null,
-                            destinationLocation = null,
-                            chatMessages = emptyList(),
-                            isChatOpen = false
-                        ) 
-                    }
-                }
+                updateRideState(ride)
             }
         }
 
@@ -168,9 +161,9 @@ class DashboardViewModel(
             socketManager.rideCanceled.collect { data ->
                 if (_uiState.value.activeRide?.id == data.rideId || _uiState.value.pendingRequest?.rideId == data.rideId) {
                     rideRequestTimeoutJob?.cancel()
-                    _uiState.update { 
+                    _uiState.update {
                         it.copy(
-                            activeRide = null, 
+                            activeRide = null,
                             pendingRequest = null,
                             pickupLocation = null,
                             destinationLocation = null,
@@ -178,6 +171,10 @@ class DashboardViewModel(
                             isChatOpen = false,
                             error = "Ride canceled: ${data.cancelReason ?: "No reason"}"
                         )
+                    }
+                    // Clear persisted pending request
+                    viewModelScope.launch {
+                        driverRepository.clearPendingRequest()
                     }
                     FloatingOverlayService.updateStatus("Zippy Captain - On Duty")
                     LocationService.cancelRideRequestNotification(ServiceLocator.context)
@@ -199,14 +196,14 @@ class DashboardViewModel(
                 when (data.ackFor) {
                     "ride-finished" -> {
                         if (data.status == "OK") {
-                            _uiState.update { 
+                            _uiState.update {
                                 it.copy(
-                                    activeRide = null, 
+                                    activeRide = null,
                                     chatMessages = emptyList(),
                                     isChatOpen = false,
                                     pickupLocation = null,
                                     destinationLocation = null
-                                ) 
+                                )
                             }
                             FloatingOverlayService.updateStatus("Zippy Captain - On Duty")
                         }
@@ -225,12 +222,15 @@ class DashboardViewModel(
             socketManager.error.collect { errorMsg ->
                 val displayError = if (errorMsg.contains("you have no access to the resource", ignoreCase = true)) {
                     rideRequestTimeoutJob?.cancel()
-                    _uiState.update { 
+                    _uiState.update {
                         it.copy(
                             pendingRequest = null,
                             pickupLocation = null,
                             destinationLocation = null
-                        ) 
+                        )
+                    }
+                    viewModelScope.launch {
+                        driverRepository.clearPendingRequest()
                     }
                     LocationService.cancelRideRequestNotification(ServiceLocator.context)
                     "Ride is no longer available"
@@ -242,9 +242,185 @@ class DashboardViewModel(
         }
     }
 
+    private fun updateRideState(ride: Ride?) {
+        if (ride == null) {
+            _uiState.update {
+                it.copy(
+                    activeRide = null,
+                    pendingRequest = null,
+                    pickupLocation = null,
+                    destinationLocation = null,
+                    chatMessages = emptyList(),
+                    isChatOpen = false
+                )
+            }
+            return
+        }
+
+        val currentDriverId = _uiState.value.driver?.id
+
+        when (ride.status) {
+            RideStatus.PENDING, RideStatus.ACCEPTED, RideStatus.ARRIVED, RideStatus.ONPROGRESS -> {
+                // A trip assigned to this driver.
+                if (ride.driverId == currentDriverId) {
+                    val pickupCoords = ride.origin.location.coordinates
+                    val destCoords = ride.destination.location.coordinates
+                    
+                    val pickup = Position(latitude = pickupCoords[1], longitude = pickupCoords[0])
+                    val destination = Position(latitude = destCoords[1], longitude = destCoords[0])
+                    
+                    _uiState.update { 
+                        it.copy(
+                            activeRide = ride, 
+                            pendingRequest = null,
+                            pickupLocation = pickup,
+                            destinationLocation = destination
+                        ) 
+                    }
+                    // Clear persisted pending request since ride was accepted
+                    viewModelScope.launch {
+                        driverRepository.clearPendingRequest()
+                    }
+                    val statusText = if (ride.status == RideStatus.ONPROGRESS) "Ongoing Trip" else "To ${ride.destination.placeName}"
+                    FloatingOverlayService.updateStatus("Active Ride: $statusText")
+                } else {
+                    // Not assigned to this driver, clear active ride state
+                    _uiState.update { 
+                        it.copy(
+                            activeRide = null, 
+                            pickupLocation = null, 
+                            destinationLocation = null 
+                        ) 
+                    }
+                }
+            }
+            RideStatus.REQUESTED -> {
+                // A broadcast request available for everyone. Map to pendingRequest state.
+                val request = RideRequest(
+                    id = ride.id ?: "",
+                    rideId = ride.id ?: "",
+                    timestamp = ride.createdAt,
+                    fare = ride.fare?.toDouble(),
+                    driverId = ride.driverId,
+                    riderId = ride.riderId,
+                    origin = ride.origin,
+                    destination = ride.destination
+                )
+                _uiState.update { 
+                    it.copy(
+                        pendingRequest = request,
+                        activeRide = null,
+                        pickupLocation = null,
+                        destinationLocation = null
+                    ) 
+                }
+            }
+            else -> {
+                // Canceled or Finished
+                updateRideState(null)
+            }
+        }
+    }
+
+    private fun recoverActiveRide() {
+        viewModelScope.launch {
+            // Ensure socket is connected first so we get the most up-to-date state
+            val token = ServiceLocator.authRepository.getToken()
+            if (token != null && !socketManager.isConnected.value) {
+                Log.d(TAG, "Connecting socket before recovery...")
+                socketManager.connect(token)
+                // Wait for connection and potential ride request from socket
+                delay(500)
+            }
+            
+            // If pending request already exists from socket, don't overwrite with recovery logic
+            if (_uiState.value.pendingRequest != null) {
+                Log.d(TAG, "Pending request already exists from socket, skipping recovery")
+                return@launch
+            }
+            
+            val driver = _uiState.value.driver ?: driverRepository.getDriverProfile()
+            if (driver != null) {
+                _uiState.update { it.copy(driver = driver) }
+            }
+            val currentDriverId = driver?.id
+
+            when (val result = driverRepository.getRideRecovery()) {
+                is Result.Success -> {
+                    val rides = result.data
+                    
+                    // Check if this ride was locally canceled - don't restore it
+                    val locallyCanceledRideId = driverRepository.getCanceledRideId()
+                    
+                    // Priority 1: Ride already assigned to this driver that is pending or in progress
+                    val activeForMe = rides.firstOrNull {
+                        it.driverId == currentDriverId &&
+                        (it.status == RideStatus.ONPROGRESS || it.status == RideStatus.PENDING || it.status == RideStatus.ACCEPTED || it.status == RideStatus.ARRIVED) &&
+                        it.id != locallyCanceledRideId  // Skip if this ride was locally canceled
+                    }
+                    
+                    if (activeForMe != null) {
+                        Log.d(TAG, "Recovered personal active trip: ${activeForMe.id}")
+                        // Clear the locally canceled ride ID since we're restoring a different ride
+                        if (locallyCanceledRideId != null) {
+                            driverRepository.clearCanceledRideId()
+                        }
+                        updateRideState(activeForMe)
+                    } else {
+                        // Clear the locally canceled ride ID since there's no active ride
+                        if (locallyCanceledRideId != null) {
+                            Log.d(TAG, "Ride was locally canceled, not restoring: $locallyCanceledRideId")
+                            driverRepository.clearCanceledRideId()
+                        }
+                        // Recovery API only returns PENDING/ONPROGRESS rides, not REQUESTED
+                        // REQUESTED rides are handled via socket, so we shouldn't clear them here
+                        Log.d(TAG, "No rides to recover from API")
+                        // Don't call updateRideState(null) - it would clear pendingRequest from socket
+                    }
+                }
+                is Result.Error -> {
+                    Log.e(TAG, "Failed to recover rides: ${result.message}")
+                }
+            }
+        }
+    }
+
     fun connectSocket(token: String) {
         if (!socketManager.isConnected.value) {
             socketManager.connect(token)
+        }
+    }
+
+    private fun restorePendingRequest() {
+        viewModelScope.launch {
+            // Restore pending request from DataStore if it exists
+            val pendingRequest = driverRepository.getPendingRequest()
+            if (pendingRequest != null) {
+                Log.d(TAG, "Restored pending request from DataStore: ${pendingRequest.rideId}")
+                _uiState.update { it.copy(pendingRequest = pendingRequest) }
+                
+                // Show notification
+                LocationService.showRideRequestNotification(
+                    ServiceLocator.context,
+                    pendingRequest.origin.placeName,
+                    pendingRequest.fare.toString()
+                )
+                
+                // Start timeout timer
+                rideRequestTimeoutJob?.cancel()
+                rideRequestTimeoutJob = viewModelScope.launch {
+                    delay(25000)
+                    if (_uiState.value.pendingRequest?.rideId == pendingRequest.rideId) {
+                        Log.d(TAG, "Restored pending request timeout reached")
+                        _uiState.update { it.copy(pendingRequest = null) }
+                        driverRepository.clearPendingRequest()
+                        LocationService.cancelRideRequestNotification(ServiceLocator.context)
+                        FloatingOverlayService.updateStatus("Ride request timed out")
+                        delay(3000)
+                        FloatingOverlayService.updateStatus("Zippy Captain - On Duty")
+                    }
+                }
+            }
         }
     }
 
@@ -322,6 +498,11 @@ class DashboardViewModel(
             )
         }
         
+        // Clear persisted pending request
+        viewModelScope.launch {
+            driverRepository.clearPendingRequest()
+        }
+        
         LocationService.cancelRideRequestNotification(ServiceLocator.context)
         FloatingOverlayService.updateStatus("Accepting Ride...")
         socketManager.acceptRide(request.rideId)
@@ -329,15 +510,20 @@ class DashboardViewModel(
 
     fun denyRide() {
         val request = _uiState.value.pendingRequest ?: return
-        
+
         rideRequestTimeoutJob?.cancel()
         
-        _uiState.update { 
+        _uiState.update {
             it.copy(
                 pendingRequest = null,
                 pickupLocation = null,
                 destinationLocation = null
             )
+        }
+        
+        // Clear persisted pending request
+        viewModelScope.launch {
+            driverRepository.clearPendingRequest()
         }
         
         LocationService.cancelRideRequestNotification(ServiceLocator.context)
@@ -361,18 +547,26 @@ class DashboardViewModel(
     }
 
     fun cancelActiveRide() {
+        val canceledRideId = _uiState.value.activeRide?.id
         _uiState.value.activeRide?.id?.let { rideId ->
             socketManager.cancelRide(rideId, "Driver canceled")
-            _uiState.update { 
+            _uiState.update {
                 it.copy(
-                    activeRide = null, 
+                    activeRide = null,
                     rideOtp = "",
                     pickupLocation = null,
                     destinationLocation = null,
                     chatMessages = emptyList(),
                     isChatOpen = false
-                ) 
+                )
             }
+            // Save canceled ride ID to prevent recovery on app restart
+            viewModelScope.launch {
+                driverRepository.saveCanceledRideId(rideId)
+            }
+            // Clear socket state to prevent stale data on app restart
+            socketManager.clearActiveRide()
+            socketManager.clearPendingRequest()
             FloatingOverlayService.updateStatus("Zippy Captain - On Duty")
         }
     }
@@ -396,6 +590,61 @@ class DashboardViewModel(
 
     fun toggleChat(open: Boolean) {
         _uiState.update { it.copy(isChatOpen = open) }
+    }
+
+    fun fetchRideHistory() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingHistory = true) }
+            val driverId = _uiState.value.driver?.id
+            Log.d(TAG, "Fetching ride history for driverId: $driverId")
+            
+            when (val result = driverRepository.getDriverRides(driverId)) {
+                is Result.Success -> {
+                    Log.d(TAG, "Successfully fetched ${result.data.size} rides")
+                    _uiState.update { 
+                        it.copy(
+                            rideHistory = result.data,
+                            isLoadingHistory = false,
+                            error = ""
+                        )
+                    }
+                }
+                is Result.Error -> {
+                    Log.e(TAG, "Error fetching ride history: ${result.message}")
+                    _uiState.update { 
+                        it.copy(
+                            error = result.message,
+                            isLoadingHistory = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun fetchIncomeSummary() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingEarnings = true) }
+            when (val result = driverRepository.getIncomeSummary()) {
+                is Result.Success -> {
+                    _uiState.update { 
+                        it.copy(
+                            incomeSummary = result.data,
+                            isLoadingEarnings = false,
+                            error = ""
+                        )
+                    }
+                }
+                is Result.Error -> {
+                    _uiState.update { 
+                        it.copy(
+                            error = result.message,
+                            isLoadingEarnings = false
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun clearError() {
