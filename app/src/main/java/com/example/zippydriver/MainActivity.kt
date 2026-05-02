@@ -370,7 +370,8 @@ fun DashboardScreenWrapper(
                 onNavigateToEarnings = { 
                     dashboardViewModel.fetchIncomeSummary()
                     currentScreen = DashboardScreens.EARNINGS 
-                }
+                },
+                onClearToast = dashboardViewModel::clearToast
             )
         }
         DashboardScreens.PROFILE -> {

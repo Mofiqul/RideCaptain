@@ -50,6 +50,9 @@ class DriverSocketManager {
     private val _rideDetails = MutableStateFlow<Ride?>(null)
     val rideDetails: StateFlow<Ride?> = _rideDetails.asStateFlow()
 
+    private val _isRidePending = MutableStateFlow(false)
+    val isRidePending: StateFlow<Boolean> = _isRidePending.asStateFlow()
+
     private val _rideCanceled = MutableSharedFlow<RideCanceledData>(replay = 0, extraBufferCapacity = 64)
     val rideCanceled: SharedFlow<RideCanceledData> = _rideCanceled.asSharedFlow()
 
@@ -64,6 +67,9 @@ class DriverSocketManager {
 
     private val _sessionCreated = MutableSharedFlow<SessionData>(replay = 0, extraBufferCapacity = 64)
     val sessionCreated: SharedFlow<SessionData> = _sessionCreated.asSharedFlow()
+
+    private val _connectionMessage = MutableStateFlow<String?>(null)
+    val connectionMessage: StateFlow<String?> = _connectionMessage.asStateFlow()
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val reconnectRunnable = Runnable { 
@@ -142,6 +148,7 @@ class DriverSocketManager {
             isConnecting = false
             reconnectAttempts = 0
             handler.removeCallbacks(reconnectRunnable)
+            _connectionMessage.value = null
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -183,9 +190,10 @@ class DriverSocketManager {
             }
 
             if (response?.code == 401 || response?.code == 403) {
-                Log.e(TAG, "Authentication failed (401/403)")
-                _error.tryEmit("Authentication failed. Please login again.")
+                Log.e(TAG, "Authentication failed (401/403), scheduling reconnect")
                 sessionToken = null
+                _connectionMessage.value = "Session expired. Reconnecting..."
+                scheduleReconnect()
                 return
             }
             
@@ -201,18 +209,29 @@ class DriverSocketManager {
             text.contains("\"event\":\"ride-request\"") -> {
                 try {
                     val data = json.decodeFromString<SocketEvent<RideRequest>>(text)
-                    _rideRequest.value = data.body
+                    if (_isRidePending.value) {
+                        Log.d(TAG, "Ride already pending/in-progress, auto-declining: ${data.body.rideId}")
+                        sendMessage("ride-denied", """{"rider_id":"${data.body.riderId}"}""")
+                    } else if (_rideRequest.value != null) {
+                        Log.d(TAG, "Ride request already present, auto-declining: ${data.body.rideId}")
+                        sendMessage("ride-denied", """{"rider_id":"${data.body.riderId}"}""")
+                    } else {
+                        _rideRequest.value = data.body
+                    }
                 } catch (e: Exception) { Log.e(TAG, "Error parsing ride-request", e) }
             }
             text.contains("\"event\":\"ride-details\"") -> {
                 try {
                     val data = json.decodeFromString<SocketEvent<Ride>>(text)
                     _rideDetails.value = data.body
-                    // Only clear pending request if ride is NOT in REQUESTED (broadcast) status
-                    // This preserves the pending request for broadcast rides until they're accepted
+                    // Only clear pending request if this ride-details is for the SAME ride as pending request
+                    // and if the ride is NOT in REQUESTED (broadcast) status
                     if (data.body.status != RideStatus.REQUESTED) {
-                        _rideRequest.value = null
+                        if (_rideRequest.value?.rideId == data.body.id) {
+                            _rideRequest.value = null
+                        }
                     }
+                    // DO NOT change isRidePending here - let ride-canceled or ride-finished ack handle it
                 } catch (e: Exception) { Log.e(TAG, "Error parsing ride-details", e) }
             }
             text.contains("\"event\":\"ride-canceled\"") -> {
@@ -221,6 +240,7 @@ class DriverSocketManager {
                     _rideCanceled.tryEmit(data.body)
                     if (_rideRequest.value?.rideId == data.body.rideId) _rideRequest.value = null
                     if (_rideDetails.value?.id == data.body.rideId) _rideDetails.value = null
+                    _isRidePending.value = false
                 } catch (e: Exception) { Log.e(TAG, "Error parsing ride-canceled", e) }
             }
             text.contains("\"event\":\"live-chat\"") -> {
@@ -235,6 +255,7 @@ class DriverSocketManager {
                     _ack.tryEmit(data.body)
                     if (data.body.ackFor == "ride-finished" && data.body.status == "OK") {
                         _rideDetails.value = null
+                        _isRidePending.value = false
                     }
                 } catch (e: Exception) { }
             }
@@ -259,10 +280,16 @@ class DriverSocketManager {
 
     fun clearPendingRequest() {
         _rideRequest.value = null
+        _isRidePending.value = false
     }
 
     fun clearActiveRide() {
         _rideDetails.value = null
+        _isRidePending.value = false
+    }
+
+    fun clearConnectionMessage() {
+        _connectionMessage.value = null
     }
 
     fun sendMessage(event: String, body: Any?) {
@@ -293,6 +320,8 @@ class DriverSocketManager {
     }
 
     fun acceptRide(rideId: String) {
+        _isRidePending.value = true
+        Log.d(TAG, "Ride accepted, isRidePending set to true")
         sendMessage("ride-accepted", """{"ride_id":"$rideId"}""")
     }
 

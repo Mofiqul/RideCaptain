@@ -3,6 +3,7 @@ package com.example.zippydriver.data.repository
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.zippydriver.data.api.ApiService
 import com.example.zippydriver.data.api.MobileRequest
@@ -112,7 +113,9 @@ class DriverRepository(
         private val TOKEN_KEY = stringPreferencesKey("driver_token")
         private val DRIVER_PROFILE_KEY = stringPreferencesKey("driver_profile")
         private val PENDING_REQUEST_KEY = stringPreferencesKey("pending_request")
+        private val PENDING_REQUEST_TIMESTAMP_KEY = longPreferencesKey("pending_request_timestamp")
         private val CANCELED_RIDE_ID_KEY = stringPreferencesKey("canceled_ride_id")
+        private const val REQUEST_TIMEOUT_MS = 25000L
     }
 
     suspend fun toggleDuty(status: String): Result<Driver> {
@@ -233,12 +236,22 @@ class DriverRepository(
     suspend fun savePendingRequest(request: RideRequest) {
         dataStore.edit { prefs ->
             prefs[PENDING_REQUEST_KEY] = Json.encodeToString(RideRequest.serializer(), request)
+            prefs[PENDING_REQUEST_TIMESTAMP_KEY] = System.currentTimeMillis()
         }
         Log.d("DriverRepository", "Saved pending request: ${request.rideId}")
     }
 
     suspend fun getPendingRequest(): RideRequest? {
-        return dataStore.data.first()[PENDING_REQUEST_KEY]?.let {
+        val prefs = dataStore.data.first()
+        val timestamp = prefs[PENDING_REQUEST_TIMESTAMP_KEY]
+        
+        if (timestamp != null && System.currentTimeMillis() - timestamp > REQUEST_TIMEOUT_MS) {
+            Log.d("DriverRepository", "Pending request expired (timestamp too old), clearing")
+            clearPendingRequest()
+            return null
+        }
+        
+        return prefs[PENDING_REQUEST_KEY]?.let {
             try {
                 Json.decodeFromString<RideRequest>(it)
             } catch (e: Exception) {
@@ -251,6 +264,7 @@ class DriverRepository(
     suspend fun clearPendingRequest() {
         dataStore.edit { prefs ->
             prefs.remove(PENDING_REQUEST_KEY)
+            prefs.remove(PENDING_REQUEST_TIMESTAMP_KEY)
         }
         Log.d("DriverRepository", "Cleared pending request")
     }

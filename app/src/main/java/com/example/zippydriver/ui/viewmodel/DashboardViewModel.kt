@@ -36,13 +36,15 @@ data class DashboardUiState(
     val rideOtp: String = "",
     val driver: Driver? = null,
     val error: String = "",
+    val toastMessage: String? = null,
     val pickupLocation: Position? = null,
     val destinationLocation: Position? = null,
     val isChatOpen: Boolean = false,
     val rideHistory: List<Ride> = emptyList(),
     val isLoadingHistory: Boolean = false,
     val incomeSummary: IncomeSummary? = null,
-    val isLoadingEarnings: Boolean = false
+    val isLoadingEarnings: Boolean = false,
+    val isActionInProgress: Boolean = false
 )
 
 class DashboardViewModel(
@@ -140,6 +142,7 @@ class DashboardViewModel(
                             Log.d(TAG, "Ride request timeout reached")
                             _uiState.update { it.copy(pendingRequest = null) }
                             driverRepository.clearPendingRequest()
+                            socketManager.clearPendingRequest()
                             LocationService.cancelRideRequestNotification(ServiceLocator.context)
                             FloatingOverlayService.updateStatus("Ride request timed out")
                             delay(3000)
@@ -220,7 +223,7 @@ class DashboardViewModel(
 
         viewModelScope.launch {
             socketManager.error.collect { errorMsg ->
-                val displayError = if (errorMsg.contains("you have no access to the resource", ignoreCase = true)) {
+                if (errorMsg.contains("you have no access to the resource", ignoreCase = true)) {
                     rideRequestTimeoutJob?.cancel()
                     _uiState.update {
                         it.copy(
@@ -233,11 +236,19 @@ class DashboardViewModel(
                         driverRepository.clearPendingRequest()
                     }
                     LocationService.cancelRideRequestNotification(ServiceLocator.context)
-                    "Ride is no longer available"
+                    _uiState.update { it.copy(toastMessage = "Ride is no longer available") }
                 } else {
-                    errorMsg
+                    _uiState.update { it.copy(toastMessage = errorMsg) }
                 }
-                _uiState.update { it.copy(error = displayError) }
+            }
+        }
+
+        viewModelScope.launch {
+            socketManager.connectionMessage.collect { message ->
+                if (message != null) {
+                    _uiState.update { it.copy(toastMessage = message) }
+                    socketManager.clearConnectionMessage()
+                }
             }
         }
     }
@@ -459,6 +470,9 @@ class DashboardViewModel(
 
     fun toggleDuty() {
         viewModelScope.launch {
+            if (_uiState.value.isActionInProgress) return@launch
+            
+            _uiState.update { it.copy(isActionInProgress = true) }
             val currentState = _uiState.value.isOnDuty
             val newStatus = if (currentState) "stop" else "start"
             
@@ -468,12 +482,13 @@ class DashboardViewModel(
                         it.copy(
                             isOnDuty = !currentState,
                             driver = result.data,
-                            error = ""
+                            error = "",
+                            isActionInProgress = false
                         )
                     }
                 }
                 is Result.Error -> {
-                    _uiState.update { it.copy(error = result.message) }
+                    _uiState.update { it.copy(error = result.message, isActionInProgress = false) }
                 }
             }
         }
@@ -482,6 +497,7 @@ class DashboardViewModel(
     fun acceptRide() {
         val request = _uiState.value.pendingRequest ?: return
         
+        _uiState.update { it.copy(isActionInProgress = true) }
         rideRequestTimeoutJob?.cancel()
         
         val pickupCoords = request.origin.location.coordinates
@@ -494,7 +510,8 @@ class DashboardViewModel(
             it.copy(
                 pendingRequest = null,
                 pickupLocation = pickup,
-                destinationLocation = destination
+                destinationLocation = destination,
+                isActionInProgress = false
             )
         }
         
@@ -511,13 +528,15 @@ class DashboardViewModel(
     fun denyRide() {
         val request = _uiState.value.pendingRequest ?: return
 
+        _uiState.update { it.copy(isActionInProgress = true) }
         rideRequestTimeoutJob?.cancel()
         
         _uiState.update {
             it.copy(
                 pendingRequest = null,
                 pickupLocation = null,
-                destinationLocation = null
+                destinationLocation = null,
+                isActionInProgress = false
             )
         }
         
@@ -535,19 +554,25 @@ class DashboardViewModel(
         val ride = _uiState.value.activeRide ?: return
         val otp = _uiState.value.rideOtp
         if (otp.isNotBlank()) {
+            _uiState.update { it.copy(isActionInProgress = true) }
             socketManager.startRide(ride.id ?: "", otp)
-            _uiState.update { it.copy(rideOtp = "") }
+            _uiState.update { it.copy(rideOtp = "", isActionInProgress = false) }
         }
     }
 
     fun finishRide() {
+        _uiState.update { it.copy(isActionInProgress = true) }
         _uiState.value.activeRide?.id?.let { rideId ->
             socketManager.finishRide(rideId)
+            _uiState.update { it.copy(isActionInProgress = false) }
+        } ?: run {
+            _uiState.update { it.copy(isActionInProgress = false) }
         }
     }
 
     fun cancelActiveRide() {
         val canceledRideId = _uiState.value.activeRide?.id
+        _uiState.update { it.copy(isActionInProgress = true) }
         _uiState.value.activeRide?.id?.let { rideId ->
             socketManager.cancelRide(rideId, "Driver canceled")
             _uiState.update {
@@ -557,7 +582,8 @@ class DashboardViewModel(
                     pickupLocation = null,
                     destinationLocation = null,
                     chatMessages = emptyList(),
-                    isChatOpen = false
+                    isChatOpen = false,
+                    isActionInProgress = false
                 )
             }
             // Save canceled ride ID to prevent recovery on app restart
@@ -568,6 +594,8 @@ class DashboardViewModel(
             socketManager.clearActiveRide()
             socketManager.clearPendingRequest()
             FloatingOverlayService.updateStatus("Zippy Captain - On Duty")
+        } ?: run {
+            _uiState.update { it.copy(isActionInProgress = false) }
         }
     }
 
@@ -649,6 +677,10 @@ class DashboardViewModel(
 
     fun clearError() {
         _uiState.update { it.copy(error = "") }
+    }
+
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
     }
 
     fun disconnect() {

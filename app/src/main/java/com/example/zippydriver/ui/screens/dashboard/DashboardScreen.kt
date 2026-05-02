@@ -2,6 +2,7 @@ package com.example.zippydriver.ui.screens.dashboard
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -59,11 +60,19 @@ fun DashboardScreen(
     onNavigateToProfile: () -> Unit,
     onNavigateToHistory: () -> Unit,
     onNavigateToEarnings: () -> Unit,
+    onClearToast: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(uiState.toastMessage) {
+        uiState.toastMessage?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            onClearToast()
+        }
+    }
 
     fun openNavigation(lat: Double, lng: Double) {
         val uri = Uri.parse("google.navigation:q=$lat,$lng")
@@ -266,14 +275,10 @@ fun DashboardScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(16.dp)
+                        .imePadding(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Error banner
-                    AnimatedVisibility(visible = uiState.error.isNotEmpty()) {
-                        ErrorBanner(message = uiState.error)
-                    }
-
                     // New Ride Request Card
                     uiState.pendingRequest?.let { request ->
                         RideRequestCard(
@@ -283,7 +288,9 @@ fun DashboardScreen(
                             onNavigate = {
                                 val coords = request.origin.location.coordinates
                                 openNavigation(coords[1], coords[0])
-                            }
+                            },
+                            isConnected = uiState.isConnected,
+                            isActionInProgress = uiState.isActionInProgress
                         )
                     }
 
@@ -305,7 +312,9 @@ fun DashboardScreen(
                                 openNavigation(coords[1], coords[0])
                             },
                             onCallRider = { ride.rider?.mobile?.let { makeCall(it) } },
-                            onOpenChat = { onToggleChat(true) }
+                            onOpenChat = { onToggleChat(true) },
+                            isConnected = uiState.isConnected,
+                            isActionInProgress = uiState.isActionInProgress
                         )
                     }
 
@@ -313,7 +322,8 @@ fun DashboardScreen(
                     if (uiState.activeRide == null && uiState.pendingRequest == null) {
                         DutyStatusCard(
                             isOnDuty = uiState.isOnDuty,
-                            onToggleDuty = onToggleDuty
+                            onToggleDuty = onToggleDuty,
+                            isActionInProgress = uiState.isActionInProgress
                         )
                     }
                 }
@@ -533,8 +543,12 @@ fun RideRequestCard(
     request: com.example.zippydriver.data.model.RideRequest,
     onAccept: () -> Unit,
     onDeny: () -> Unit,
-    onNavigate: () -> Unit
+    onNavigate: () -> Unit,
+    isConnected: Boolean = true,
+    isActionInProgress: Boolean = false
 ) {
+    val context = LocalContext.current
+    
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -583,17 +597,33 @@ fun RideRequestCard(
             
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
-                    onClick = onDeny,
+                    onClick = {
+                        if (!isConnected) {
+                            Toast.makeText(context, "Connection lost. Try again later.", Toast.LENGTH_SHORT).show()
+                            return@OutlinedButton
+                        }
+                        if (isActionInProgress) return@OutlinedButton
+                        onDeny()
+                    },
                     modifier = Modifier.weight(1f).height(56.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = !isActionInProgress
                 ) {
                     Text("Decline")
                 }
                 Button(
-                    onClick = onAccept,
+                    onClick = {
+                        if (!isConnected) {
+                            Toast.makeText(context, "Connection lost. Try again later.", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        if (isActionInProgress) return@Button
+                        onAccept()
+                    },
                     modifier = Modifier.weight(2f).height(56.dp),
                     shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4CAF50))
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4CAF50)),
+                    enabled = !isActionInProgress
                 ) {
                     Text("ACCEPT RIDE", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                 }
@@ -613,8 +643,11 @@ fun ActiveRideCard(
     onNavigatePickup: () -> Unit,
     onNavigateDrop: () -> Unit,
     onCallRider: () -> Unit,
-    onOpenChat: () -> Unit
+    onOpenChat: () -> Unit,
+    isConnected: Boolean = true,
+    isActionInProgress: Boolean = false
 ) {
+    val context = LocalContext.current
     val isPending = ride.status == RideStatus.ACCEPTED || ride.status == RideStatus.ARRIVED || ride.status == RideStatus.PENDING
     
     Card(
@@ -707,26 +740,49 @@ fun ActiveRideCard(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (isPending) {
                     OutlinedButton(
-                        onClick = onCancel, 
+                        onClick = {
+                            if (!isConnected) {
+                                Toast.makeText(context, "Connection lost. Try again later.", Toast.LENGTH_SHORT).show()
+                                return@OutlinedButton
+                            }
+                            if (isActionInProgress) return@OutlinedButton
+                            onCancel()
+                        },
                         modifier = Modifier.weight(1f).height(52.dp),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        enabled = !isActionInProgress
                     ) {
                         Text("Cancel")
                     }
                     Button(
-                        onClick = onStart, 
+                        onClick = {
+                            if (!isConnected) {
+                                Toast.makeText(context, "Connection lost. Try again later.", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            if (isActionInProgress) return@Button
+                            onStart()
+                        },
                         modifier = Modifier.weight(1.5f).height(52.dp),
-                        enabled = otpValue.length >= 4,
+                        enabled = otpValue.length >= 4 && !isActionInProgress,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("Start Trip", fontWeight = FontWeight.Bold)
                     }
                 } else {
                     Button(
-                        onClick = onFinish, 
+                        onClick = {
+                            if (!isConnected) {
+                                Toast.makeText(context, "Connection lost. Try again later.", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            if (isActionInProgress) return@Button
+                            onFinish()
+                        },
                         modifier = Modifier.fillMaxWidth().height(56.dp),
                         shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4CAF50))
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4CAF50)),
+                        enabled = !isActionInProgress
                     ) {
                         Text("Complete Ride", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
@@ -737,7 +793,7 @@ fun ActiveRideCard(
 }
 
 @Composable
-fun DutyStatusCard(isOnDuty: Boolean, onToggleDuty: () -> Unit) {
+fun DutyStatusCard(isOnDuty: Boolean, onToggleDuty: () -> Unit, isActionInProgress: Boolean = false) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -753,7 +809,8 @@ fun DutyStatusCard(isOnDuty: Boolean, onToggleDuty: () -> Unit) {
                 onClick = onToggleDuty,
                 colors = ButtonDefaults.buttonColors(containerColor = buttonColor),
                 modifier = Modifier.fillMaxWidth().height(56.dp),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(16.dp),
+                enabled = !isActionInProgress
             ) {
                 Text(
                     if (isOnDuty) "GO OFF DUTY" else "GO ON DUTY",
