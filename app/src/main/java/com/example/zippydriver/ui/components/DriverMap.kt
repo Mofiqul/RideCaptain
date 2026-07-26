@@ -25,6 +25,8 @@ import org.osmdroid.views.overlay.Polyline
 fun DriverMap(
     position: Position?,
     isTracking: Boolean,
+    shouldCenter: Boolean = false,
+    onCentered: () -> Unit = {},
     pickupLocation: Position? = null,
     destinationLocation: Position? = null,
     rideStatus: RideStatus? = null,
@@ -113,7 +115,7 @@ fun DriverMap(
                             outlinePaint.strokeCap = Paint.Cap.ROUND
                         }
                         map.overlays.add(polyline)
-                        if (isTracking) map.controller.animateTo(driverPoint)
+                        if (isTracking || shouldCenter) map.controller.animateTo(driverPoint)
                     }
                 }
                 RideStatus.ONPROGRESS -> {
@@ -125,14 +127,18 @@ fun DriverMap(
                             outlinePaint.strokeCap = Paint.Cap.ROUND
                         }
                         map.overlays.add(polyline)
-                        if (isTracking) map.controller.animateTo(driverPoint)
+                        if (isTracking || shouldCenter) map.controller.animateTo(driverPoint)
                     }
                 }
                 else -> {
-                    if (isTracking && driverPoint != null) {
+                    if ((isTracking || shouldCenter) && driverPoint != null) {
                         map.controller.animateTo(driverPoint)
                     }
                 }
+            }
+            
+            if (shouldCenter) {
+                onCentered()
             }
             
             map.invalidate()

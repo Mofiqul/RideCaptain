@@ -50,6 +50,20 @@ class LocationService : Service() {
         private val _error = MutableStateFlow<String?>(null)
         val error: StateFlow<String?> = _error.asStateFlow()
 
+        private val _shouldCenterMap = MutableStateFlow(false)
+        val shouldCenterMap: StateFlow<Boolean> = _shouldCenterMap.asStateFlow()
+
+        fun updatePosition(position: Position?) {
+            _position.value = position
+            if (position != null) {
+                _shouldCenterMap.value = true
+            }
+        }
+
+        fun clearCenterMapRequest() {
+            _shouldCenterMap.value = false
+        }
+
         private var ringtone: Ringtone? = null
         private var activeVibrator: Vibrator? = null
 

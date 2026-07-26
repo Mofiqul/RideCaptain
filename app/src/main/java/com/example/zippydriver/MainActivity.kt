@@ -3,9 +3,11 @@ package com.example.zippydriver
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
@@ -26,6 +28,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.zippydriver.di.ServiceLocator
 import com.example.zippydriver.service.FloatingOverlayService
 import com.example.zippydriver.service.LocationService
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.example.zippydriver.ui.screens.auth.NameScreen
 import com.example.zippydriver.ui.screens.auth.OtpScreen
 import com.example.zippydriver.ui.screens.auth.PhoneScreen
@@ -98,6 +103,49 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         DutyManager.setOnDuty(DutyManager.isOnDuty.value)
+
+        if (hasLocationPermission()) {
+            val fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
+
+            fusedLocationClient.lastLocation.addOnSuccessListener { lastLocation ->
+                lastLocation?.let {
+                    LocationService.updatePosition(convertToPosition(it))
+                }
+            }
+
+            val oneTimeRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5000L)
+                .setMaxUpdates(1)
+                .setWaitForAccurateLocation(false)
+                .build()
+
+            val oneTimeCallback = object : com.google.android.gms.location.LocationCallback() {
+                override fun onLocationResult(result: com.google.android.gms.location.LocationResult) {
+                    result.lastLocation?.let { location ->
+                        LocationService.updatePosition(convertToPosition(location))
+                    }
+                    fusedLocationClient.removeLocationUpdates(this)
+                }
+            }
+
+            try {
+                fusedLocationClient.requestLocationUpdates(oneTimeRequest, oneTimeCallback, Looper.getMainLooper())
+                Log.e("MainActivity", "Location updated")
+            } catch (e: SecurityException) {
+                Log.e("MainActivity", "Location permission error: ${e.message}")
+            }
+        }
+    }
+
+    private fun convertToPosition(location: Location): com.example.zippydriver.data.model.Position {
+        return com.example.zippydriver.data.model.Position(
+            latitude = location.latitude,
+            longitude = location.longitude,
+            altitude = location.altitude,
+            accuracy = location.accuracy.toDouble(),
+            altitudeAccuracy = null,
+            heading = location.bearing.toDouble(),
+            speed = location.speed.toDouble()
+        )
     }
 
     private fun hasLocationPermission(): Boolean {
@@ -302,6 +350,7 @@ fun DashboardScreenWrapper(
     val position by LocationService.position.collectAsStateWithLifecycle()
     val isTracking by LocationService.isTracking.collectAsStateWithLifecycle()
     val locationError by LocationService.error.collectAsStateWithLifecycle()
+    val shouldCenterMap by LocationService.shouldCenterMap.collectAsStateWithLifecycle()
 
     LaunchedEffect(token) {
         if (token.isNullOrEmpty()) {
@@ -335,6 +384,8 @@ fun DashboardScreenWrapper(
         DashboardScreens.MAP -> {
             DashboardScreen(
                 uiState = uiState,
+                shouldCenterMap = shouldCenterMap,
+                onMapCentered = { LocationService.clearCenterMapRequest() },
                 onToggleDuty = {
                     if (!uiState.isOnDuty) {
                         onStartLocationService()

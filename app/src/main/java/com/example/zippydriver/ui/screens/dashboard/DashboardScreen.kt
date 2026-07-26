@@ -47,6 +47,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun DashboardScreen(
     uiState: DashboardUiState,
+    shouldCenterMap: Boolean = false,
+    onMapCentered: () -> Unit = {},
     onToggleDuty: () -> Unit,
     onAcceptRide: () -> Unit,
     onDenyRide: () -> Unit,
@@ -259,6 +261,8 @@ fun DashboardScreen(
                 DriverMap(
                     position = uiState.position,
                     isTracking = uiState.isTracking,
+                    shouldCenter = shouldCenterMap,
+                    onCentered = onMapCentered,
                     pickupLocation = uiState.pickupLocation,
                     destinationLocation = uiState.destinationLocation,
                     rideStatus = uiState.activeRide?.status ?: if (uiState.pendingRequest != null) RideStatus.REQUESTED else null,
